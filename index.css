@@ -1,0 +1,144 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+    font-family: system-ui, 'Segoe UI', sans-serif;
+    background-color: #f0f2f5;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+.chat-container {
+    position: relative;
+    background-color: #efeae2;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+}
+
+.whatsapp-bg {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='140' fill='none' stroke='%2375634c' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M12 23l30-12-9 30-7-11-14-7 30-12-16 19M95 18q-10-14-16-2t18 19q22-17 13-23t-15 6M54 71a15 13 0 1 1 6 7l-10 4zM61 67h2m4 0h2m4 0h2M116 101l3 9 10 3-10 3-3 10-3-10-10-3 10-3zM12 111l14-7 8 18-14 7zM17 116l9-4m-7 8 6-3M134 55q12 13-1 24 23-2 14-18zM55 15l4 4m0-4-4 4M91 85l4 4m0-4-4 4'/%3E%3Ccircle cx='65' cy='116' r='5'/%3E%3Ccircle cx='20' cy='69' r='3'/%3E%3Ccircle cx='120' cy='46' r='3'/%3E%3C/svg%3E");
+    background-size: 160px 140px;
+    opacity: 0.06;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.message-in {
+    background-color: #ffffff;
+    box-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13);
+}
+
+.message-out {
+    background-color: #d9fdd3;
+    box-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13);
+}
+
+::-webkit-scrollbar {
+    width: 6px;
+}
+::-webkit-scrollbar-thumb {
+    background: rgba(0,0,0,0.2);
+    border-radius: 10px;
+}
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.glass-panel {
+    background: rgba(255, 255, 255, 0.8);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+main {
+    scrollbar-gutter: stable;
+}
+
+.chat-container > header {
+    background: white;
+    color: #111b21;
+    border: none;
+    backdrop-filter: none;
+    transform: none;
+    box-shadow: 0 1px 3px #0b141a14;
+}
+.chat-container > header input[type=search] { background: #f0f2f5; }
+.chat-feed { padding-inline: max(14px, calc(50% - 460px)); }
+.chat-feed > .glass-panel, .chat-feed .glass-panel {
+    background: white;
+    border-radius: 22px;
+    padding: 32px;
+}
+.chat-feed label { background: #008069; box-shadow: none; border-radius: 24px; }
+.animate-msg { padding: 1px 0; }
+.message-in, .message-out { max-width: min(100%, 620px); overflow-wrap: anywhere; }
+.message-out::after, .message-in::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    border-bottom: 9px solid transparent;
+}
+.message-out::after { right: -7px; border-left: 8px solid #d9fdd3; }
+.message-in::before { left: -7px; border-right: 8px solid white; }
+.date-chip, .return-link {
+    font-size: 13px;
+    font-weight: 500;
+    color: #54656f;
+    background: white;
+    padding: 6px 13px;
+    border-radius: 9px;
+    box-shadow: 0 1px 2px #0b141a24;
+}
+button.date-chip, .return-link { color: #00765f; }
+button.date-chip:hover, .return-link:hover { background: #edfff6; }
+.return-link { z-index: 15; border-radius: 0; }
+.selected-row .message-out, .selected-row .message-in { outline: 2px solid #008069; }
+.filter-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+    background: #0b141a30;
+    padding: min(68px, 10vh) 12px 12px;
+}
+.filter-card {
+    display: grid;
+    gap: 14px;
+    width: min(330px, 100%);
+    max-height: 100%;
+    overflow: auto;
+    background: white;
+    color: #111b21;
+    padding: 20px;
+    border-radius: 16px;
+    box-shadow: 0 8px 30px #0b141a22;
+}
+.filter-card label { font-size: 13px; font-weight: 500; min-width: 0; }
+.filter-card input, .filter-card select {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    border-radius: 9px;
+    margin-top: 5px;
+    font-size: 15px;
+    padding: 9px;
+    background: #f0f2f5;
+    color: #111b21;
+    outline-color: #008069;
+}
+@media(max-width:640px) {
+    .chat-container > header { padding-inline: 8px; }
+    .chat-container > header button { padding-inline: 8px; }
+    .chat-container > header p { overflow: hidden; text-overflow: ellipsis; }
+    .chat-container > header .truncate { white-space: nowrap; }
+}

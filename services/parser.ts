@@ -1,39 +1,24 @@
-
-/**
- * @file parser.ts
- * @description Robust parsing engine for WhatsApp export formats across various locales and platforms.
- */
-
-import { ChatMessage } from '../types';
+import type { ChatMessage } from '../types';
 import JSZip from 'jszip';
+import { getAttachmentMimeType } from './attachments';
 
-/**
- * Matches standard WhatsApp message headers.
- * Supports:
- * - [DD/MM/YY, HH:mm:ss] Author: Body
- * - MM/DD/YY, HH:mm - Author: Body
- */
-const MESSAGE_REGEXP = /^\[?(\d{1,4}[\/\.\-]\d{1,4}[\/\.\-]\d{1,4},?\s\d{1,2}:\d{2}(?::\d{2})?\s?(?:AM|PM|am|pm)?)\]?[\s\-]*([^:]+):\s(.*)$/i;
+/** iOS bracketed and Android hyphen-separated export headers. */
+const MESSAGE_REGEXP = /^\[?(\d{1,4}[\/.-]\d{1,4}[\/.-]\d{1,4},?\s\d{1,2}:\d{2}(?::\d{2})?\s?(?:AM|PM)?)\]?[\s-]*([^:]+):[ \t]?(.*)$/i;
+const FORMAT_MARKS = /^[\u200e\u200f\ufeff]+/u;
+const IOS_ATTACHMENT = /^[\u200e\u200f\ufeff \t]*<attached:\s*([^>\n]+)>[ \t]*(.*)$/iu;
+const ANDROID_ATTACHMENT = /^[\u200e\u200f\ufeff \t]*(.+?)[ \t]+\((?:file attached|attached file)\)[\u200e\u200f \t]*$/iu;
 
-/**
- * Matches common media filenames in export logs.
- */
-export const ATTACHMENT_REGEXP = /([a-zA-Z0-9._\-]+\.(?:jpg|jpeg|png|webp|gif|heic|mp4|opus|m4a|wav|pdf|sticker|doc|docx|xls|xlsx|txt))/gi;
+const getAttachment = (text: string, assets: Map<string, string>) => {
+  const ios = text.match(IOS_ATTACHMENT);
+  const android = ios ? null : text.match(ANDROID_ATTACHMENT);
+  const attachmentName = (ios?.[1] ?? android?.[1])?.trim();
+  if (!attachmentName) return null;
 
-/**
- * System strings to strip from the message body during media extraction.
- */
-const SYSTEM_PATTERNS = [
-  /\(file attached\)/gi,
-  /<attached:?\s*.*?>/gi,
-  /media omitted/gi,
-  /\[.*?\]/g
-];
+  const mediaUrl = assets.get(attachmentName) ?? assets.get(attachmentName.toLowerCase());
+  return mediaUrl ? { attachmentName, mediaUrl, caption: ios?.[2] ?? '' } : null;
+};
 
-/**
- * Parses a string chunk into ChatMessage objects.
- * Handles multi-line messages by appending to the last tracked message.
- */
+/** Parse a bounded number of lines, sharing the last message across chunks. */
 export const parseWhatsAppStringChunk = (
   content: string,
   offset: number,
@@ -41,100 +26,83 @@ export const parseWhatsAppStringChunk = (
   assetMap: Map<string, string>,
   stateTracker: { current: ChatMessage | null }
 ): { nextCharIndex: number; messages: ChatMessage[] } => {
-  const parsedMessages: ChatMessage[] = [];
+  const messages: ChatMessage[] = [];
   let linesProcessed = 0;
   let currentPointer = offset;
-  const totalLength = content.length;
-
-  while (currentPointer < totalLength && linesProcessed < limit) {
+  while (currentPointer < content.length && linesProcessed < limit) {
     let nextLineBreak = content.indexOf('\n', currentPointer);
-    if (nextLineBreak === -1) nextLineBreak = totalLength;
-
-    const line = content.substring(currentPointer, nextLineBreak).trim();
-    currentPointer = nextLineBreak + 1;
-
-    if (!line) continue;
+    if (nextLineBreak === -1) nextLineBreak = content.length;
+    const line = content.substring(currentPointer, nextLineBreak).replace(/\r$/, '');
+    currentPointer = Math.min(nextLineBreak + 1, content.length);
     linesProcessed++;
 
-    const headMatch = line.match(MESSAGE_REGEXP);
-    const mediaMatch = line.match(ATTACHMENT_REGEXP);
-    const fileName = mediaMatch ? mediaMatch[0].trim() : null;
-
+    const headMatch = line.replace(FORMAT_MARKS, '').match(MESSAGE_REGEXP);
     if (headMatch) {
-      const [, timestamp, author, bodyContent] = headMatch;
-      let body = bodyContent.trim();
-      let mediaUrl: string | undefined;
-
-      if (fileName) {
-        mediaUrl = assetMap.get(fileName) || assetMap.get(fileName.toLowerCase());
-        SYSTEM_PATTERNS.forEach(regex => body = body.replace(regex, ''));
-        body = body.replace(fileName, '').trim().replace(/^[:\s\-]+|[:\s\-]+$/g, '');
-      }
-
+      const [, timestamp, author, body] = headMatch;
+      const attachment = getAttachment(body, assetMap);
       const message: ChatMessage = {
         timestamp: timestamp.trim(),
         sender: author.trim(),
-        text: body,
-        isViewOnce: bodyContent.toLowerCase().includes('view once'),
-        mediaUrl
+        text: attachment?.caption ?? body,
+        isViewOnce: body.toLowerCase().includes('view once'),
       };
-      
-      parsedMessages.push(message);
+      if (attachment) {
+        message.attachmentName = attachment.attachmentName;
+        message.mediaUrl = attachment.mediaUrl;
+      }
+      messages.push(message);
       stateTracker.current = message;
     } else if (stateTracker.current) {
-      // Append content to existing message (multi-line or trailing media info)
-      if (fileName) {
-        const url = assetMap.get(fileName) || assetMap.get(fileName.toLowerCase());
-        if (url) stateTracker.current.mediaUrl = url;
-        
-        let cleaned = line;
-        SYSTEM_PATTERNS.forEach(regex => cleaned = cleaned.replace(regex, ''));
-        cleaned = cleaned.replace(fileName, '').trim().replace(/^[:\s\-]+|[:\s\-]+$/g, '');
-
-        if (cleaned) {
-          stateTracker.current.text += (stateTracker.current.text ? '\n' : '') + cleaned;
-        }
+      const message = stateTracker.current;
+      const attachment = message.attachmentName ? null : getAttachment(line, assetMap);
+      if (attachment) {
+        message.attachmentName = attachment.attachmentName;
+        message.mediaUrl = attachment.mediaUrl;
+        if (attachment.caption) message.text += (message.text ? '\n' : '') + attachment.caption;
       } else {
-        stateTracker.current.text += '\n' + line;
+        message.text += (message.attachmentName && !message.text ? '' : '\n') + line;
       }
     }
   }
-
-  return { nextCharIndex: currentPointer, messages: parsedMessages };
+  return { nextCharIndex: currentPointer, messages };
 };
 
-/**
- * Extracts text and media assets from a WhatsApp .zip backup.
- */
-export const extractChatAndMediaFromZip = async (zipFile: File): Promise<{ text: string, mediaMap: Map<string, string> }> => {
-  const zip = await new JSZip().loadAsync(zipFile);
+/** Extract the chat log and local object URLs for the archive's supported assets. */
+export const extractChatAndMediaFromZip = async (
+  zipFile: File
+): Promise<{ text: string; mediaMap: Map<string, string> }> => {
+  const zip = await new JSZip().loadAsync(await zipFile.arrayBuffer());
   const mediaMap = new Map<string, string>();
-  
   const entries = Object.values(zip.files);
-  const textEntries = entries.filter(f => f.name.endsWith('.txt') && !f.dir);
-  
-  // Prioritize _chat.txt (iOS) or common export names
-  const chatFile = zip.file("_chat.txt") || 
-                   textEntries.find(f => f.name.toLowerCase().includes('chat')) ||
-                   textEntries.sort((a, b) => b.name.length - a.name.length)[0];
-  
-  if (!chatFile) throw new Error("No chat logs found in archive.");
-  const chatText = await chatFile.async("string");
+  const textEntries = entries.filter(f => /\.txt$/i.test(f.name) && !f.dir);
+  const chatFile = zip.file('_chat.txt')
+    ?? textEntries.find(f => f.name.toLowerCase().includes('chat'))
+    ?? textEntries.sort((a, b) => b.name.length - a.name.length)[0];
+  if (!chatFile) throw new Error('No chat logs found in archive.');
+  const text = await chatFile.async('string');
 
-  const mediaEntries = entries.filter(f => !f.dir && /\.(jpg|jpeg|png|webp|gif|heic|mp4|opus|m4a|wav|pdf|sticker|doc|docx|xls|xlsx|txt)$/i.test(f.name));
-
-  for (const entry of mediaEntries) {
-    try {
-      const blob = await entry.async("blob");
-      const url = URL.createObjectURL(blob);
+  const mediaEntries = entries.filter(
+    f => f !== chatFile && !f.dir && /\.(jpg|jpeg|png|webp|gif|heic|mp4|opus|m4a|wav|pdf|sticker|doc|docx|xls|xlsx|txt)$/i.test(f.name)
+  );
+  try {
+    for (const entry of mediaEntries) {
       const baseName = entry.name.split(/[\\/]/).pop() || entry.name;
-      
-      mediaMap.set(baseName, url);
-      mediaMap.set(baseName.toLowerCase(), url);
-    } catch (e) {
-      console.error(`Asset Extraction Failed: ${entry.name}`, e);
+      const lookup = baseName.toLowerCase();
+      if (mediaMap.has(lookup)) continue;
+      try {
+        const blob = await entry.async('blob');
+        const typed = blob.slice(0, blob.size, getAttachmentMimeType(baseName));
+        const url = URL.createObjectURL(typed);
+        mediaMap.set(baseName, url);
+        mediaMap.set(lookup, url);
+      } catch (error) {
+        console.error('Could not extract an attachment:', error);
+      }
     }
-  }
 
-  return { text: chatText, mediaMap };
+    return { text, mediaMap };
+  } catch (error) {
+    for (const url of new Set(mediaMap.values())) URL.revokeObjectURL(url);
+    throw error;
+  }
 };

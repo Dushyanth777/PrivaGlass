@@ -4,7 +4,8 @@
  * @description Persistent local storage management using IndexedDB for caching parsed messages.
  */
 
-import { ChatMessage } from '../types';
+import type { ChatMessage } from '../types';
+import { cacheableMessages } from './cache';
 
 const DB_NAME = 'whatsapp_viewer_cache_v3';
 const STORE_NAME = 'chat_logs';
@@ -28,19 +29,19 @@ const getDBInstance = (): Promise<IDBDatabase> => {
 
 /**
  * Caches a message array using a unique key.
- * We store the messages as-is. Blob URLs will be dead on next load, 
- * but they contain the filename info we use to revive them.
+ * Store attachment names but never persist session-scoped Blob URLs.
  */
 export const saveChatToCache = async (cacheKey: string, messages: ChatMessage[]): Promise<void> => {
   try {
     const db = await getDBInstance();
     const transaction = db.transaction(STORE_NAME, 'readwrite');
     const store = transaction.objectStore(STORE_NAME);
-    store.put(messages, cacheKey);
-    return new Promise((resolve, reject) => {
+    store.put(cacheableMessages(messages), cacheKey);
+    await new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
-    });
+      transaction.onabort = () => reject(transaction.error);
+    }).finally(() => db.close());
   } catch (err) {
     console.error('Storage failed:', err);
   }
@@ -52,7 +53,7 @@ export const saveChatToCache = async (cacheKey: string, messages: ChatMessage[])
 export const getChatFromCache = async (cacheKey: string): Promise<ChatMessage[] | null> => {
   try {
     const db = await getDBInstance();
-    return new Promise((resolve) => {
+    return await new Promise<ChatMessage[] | null>((resolve) => {
       const transaction = db.transaction(STORE_NAME, 'readonly');
       const request = transaction.objectStore(STORE_NAME).get(cacheKey);
       request.onsuccess = () => {
@@ -60,7 +61,8 @@ export const getChatFromCache = async (cacheKey: string): Promise<ChatMessage[] 
         resolve(result || null);
       };
       request.onerror = () => resolve(null);
-    });
+      transaction.onabort = () => resolve(null);
+    }).finally(() => db.close());
   } catch (err) {
     return null;
   }

@@ -5,6 +5,7 @@ export interface ChatMessage {
   text: string;
   isMe?: boolean;
   mediaUrl?: string;
+  attachmentName?: string;
   isViewOnce?: boolean;
 }
 

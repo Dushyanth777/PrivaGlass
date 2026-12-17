@@ -1,72 +1,18 @@
 import React from 'react';
-import { ChatMessage } from '../types';
+import type { ChatMessage } from '../types';
+import type { ParsedChatTimestamp } from '../services/dates';
+import Attachment from './Attachment';
 
 interface Props {
   message: ChatMessage;
-  onImageClick?: (url: string) => void;
+  showSender?: boolean;
+  onImageClick: (url: string) => void;
+  parsedTimestamp: ParsedChatTimestamp | null;
 }
 
-const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick }) => {
-  const { sender, text, timestamp, isMe, mediaUrl, isViewOnce } = message;
-
-  /**
-   * Transforms numeric date strings (e.g., "5/26/23", "26/05/23") 
-   * into "26 May 2023" format.
-   */
-  const formatFullDate = (dateStr: string) => {
-    if (!dateStr) return '';
-    
-    const parts = dateStr.split(/[\/\.\-]/).map(p => p.trim());
-    if (parts.length < 2) return dateStr;
-    
-    let day: number, monthIdx: number, year: number;
-
-    const p0 = parseInt(parts[0]);
-    const p1 = parseInt(parts[1]);
-
-    // Detection logic for DD/MM vs MM/DD
-    if (p0 > 12) {
-      day = p0;
-      monthIdx = p1 - 1;
-    } else if (p1 > 12) {
-      day = p1;
-      monthIdx = p0 - 1;
-    } else {
-      // Default to DD/MM for international exports
-      day = p0;
-      monthIdx = p1 - 1;
-    }
-
-    if (parts[2]) {
-      year = parseInt(parts[2]);
-      if (year < 100) year += 2000;
-    } else {
-      year = new Date().getFullYear();
-    }
-    
-    const months = [
-      "January", "February", "March", "April", "May", "June", 
-      "July", "August", "September", "October", "November", "December"
-    ];
-    
-    const monthName = months[monthIdx] || parts[1];
-    return `${day} ${monthName} ${year}`;
-  };
-
-  const cleanTimestamp = timestamp.replace(/[\[\]]/g, '');
-  const commaIndex = cleanTimestamp.indexOf(',');
-  
-  let datePart = '';
-  let timePart = '';
-
-  if (commaIndex !== -1) {
-    datePart = cleanTimestamp.substring(0, commaIndex).trim();
-    timePart = cleanTimestamp.substring(commaIndex + 1).trim().toLowerCase();
-  } else {
-    datePart = cleanTimestamp.trim();
-  }
-  
-  const displayTimestamp = `${formatFullDate(datePart)}${timePart ? ` • ${timePart}` : ''}`;
+const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, parsedTimestamp, showSender }) => {
+  const { sender, text, timestamp, isMe, mediaUrl, isViewOnce, attachmentName } = message;
+  const displayTimestamp = parsedTimestamp?.time || timestamp;
 
   const formatSenderName = (name: string) => {
     if (isMe) return sender;
@@ -76,34 +22,6 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick }) =>
       return `+${cleaned.replace(/^\+/, '')}`;
     }
     return name;
-  };
-
-  const getInitials = (name: string) => {
-    if (!name) return '?';
-    const parts = name.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  };
-
-  const getAvatarStyles = (name: string) => {
-    const colors = [
-      { base: '#d62976', light: '#e05291' },
-      { base: '#3b82f6', light: '#60a5fa' },
-      { base: '#10b981', light: '#34d399' },
-      { base: '#f59e0b', light: '#fbbf24' },
-      { base: '#8b5cf6', light: '#a78bfa' },
-      { base: '#ef4444', light: '#f87171' },
-      { base: '#00a884', light: '#00c49a' }
-    ];
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-      hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    const colorSet = colors[Math.abs(hash) % colors.length];
-    return {
-      background: `linear-gradient(135deg, ${colorSet.light} 0%, ${colorSet.base} 100%)`,
-      color: '#ffffff'
-    };
   };
 
   const getNameColor = (name: string) => {
@@ -117,23 +35,14 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick }) =>
 
   return (
     <div className={`flex w-full mb-[2px] transition-all group ${isMe ? 'justify-end pl-12' : 'justify-start pr-12'}`}>
-      {!isMe && (
-        <div 
-          className="w-8 h-8 rounded-full shrink-0 mr-2 mt-1 flex items-center justify-center text-[10px] font-bold shadow-sm select-none border border-white/20"
-          style={getAvatarStyles(sender)}
-        >
-          {getInitials(sender)}
-        </div>
-      )}
-
       <div 
         className={`relative max-w-full flex flex-col min-w-[70px] ${isMe ? 'message-out' : 'message-in'}`} 
         style={{ 
-          borderRadius: isMe ? '12px 12px 0 12px' : '0 12px 12px 12px',
+          borderRadius: isMe ? '8px 0 8px 8px' : '0 8px 8px 8px',
           padding: (mediaUrl || isViewOnce) ? '4px' : '6px 9px 6px 11px'
         }}
       >
-        {!isMe && (
+        {(!isMe || showSender) && (
           <div 
             className={`text-[12.5px] font-bold mb-0.5 px-0.5 truncate tracking-tight select-none ${(mediaUrl || isViewOnce) ? 'pt-1 pl-2' : ''}`}
             style={{ color: getNameColor(sender) }}
@@ -156,42 +65,20 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick }) =>
           </div>
         )}
 
-        {mediaUrl && !isViewOnce && (
-          <div 
-            className="relative rounded-[8px] overflow-hidden cursor-pointer bg-black/5 mb-1 group/media"
-            onClick={() => onImageClick?.(mediaUrl)}
-            style={{ minWidth: '240px' }}
-          >
-            <img 
-              src={mediaUrl} 
-              alt="Media" 
-              className="max-h-[420px] min-h-[150px] object-cover w-full block" 
-              loading="lazy"
-            />
-            {!text && (
-              <div className="absolute bottom-1 right-1 flex items-center gap-[3px] select-none pointer-events-none bg-black/40 backdrop-blur px-2 py-1 rounded-full">
-                <span className="text-[9px] text-white font-bold tracking-tight whitespace-nowrap">
-                  {displayTimestamp}
-                </span>
-                {isMe && (
-                  <span className="text-white flex items-center">
-                    <svg viewBox="0 0 16 11" width="12" height="8" fill="none"><path d="M1 5.5L4.5 9L10 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="M5.5 5.5L9 9L14.5 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                  </span>
-                )}
-              </div>
-            )}
+        {mediaUrl && attachmentName && !isViewOnce && (
+          <div className="mb-1 min-w-[min(240px,55vw)] overflow-hidden rounded-[8px] bg-black/5">
+            <Attachment url={mediaUrl} name={attachmentName} onImageClick={onImageClick} />
+            {!text && <p className="px-2 pb-1 text-right text-[10px] text-[#667781]">{displayTimestamp}</p>}
           </div>
         )}
 
         {text && (
-          <div className={`relative flex flex-col ${mediaUrl || isViewOnce ? 'px-2 pb-1' : ''}`}>
-            <div className="text-[14.5px] text-[#111b21] whitespace-pre-wrap break-words leading-[20px] pr-2">
+          <div className={`flex flex-wrap items-end gap-x-2 gap-y-1 ${mediaUrl || isViewOnce ? 'px-2 pb-1' : ''}`}>
+            <div className="bubble-text min-w-0 text-[14.5px] text-[#111b21] whitespace-pre-wrap break-words leading-[20px]">
               {text}
-              <span className="inline-block w-[155px] h-[5px] pointer-events-none"></span>
             </div>
-            
-            <div className="absolute bottom-[-1px] right-[-3px] flex items-center gap-[3px] select-none pointer-events-none bg-inherit pl-3 pt-2 rounded-tl-[12px]">
-              <span className="text-[9px] text-[#667781] font-bold opacity-60 leading-none whitespace-nowrap">
+            <div className="bubble-time ml-auto flex items-center gap-[3px] select-none pb-0.5">
+              <span className="text-[11px] text-[#667781] leading-tight">
                 {displayTimestamp}
               </span>
               {isMe && (

@@ -12,9 +12,7 @@ interface Props {
 
 const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, parsedTimestamp, showSender }) => {
   const { sender, text, timestamp, isMe, mediaUrl, isViewOnce, attachmentName } = message;
-  const displayTimestamp = parsedTimestamp
-    ? [parsedTimestamp.label, parsedTimestamp.time].filter(Boolean).join(' • ')
-    : timestamp;
+  const displayTimestamp = parsedTimestamp?.time || timestamp;
 
   const formatSenderName = (name: string) => {
     if (isMe) return sender;
@@ -24,34 +22,6 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, pars
       return `+${cleaned.replace(/^\+/, '')}`;
     }
     return name;
-  };
-
-  const getInitials = (name: string) => {
-    if (!name) return '?';
-    const parts = name.trim().split(/\s+/);
-    if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  };
-
-  const getAvatarStyles = (name: string) => {
-    const colors = [
-      { base: '#d62976', light: '#e05291' },
-      { base: '#3b82f6', light: '#60a5fa' },
-      { base: '#10b981', light: '#34d399' },
-      { base: '#f59e0b', light: '#fbbf24' },
-      { base: '#8b5cf6', light: '#a78bfa' },
-      { base: '#ef4444', light: '#f87171' },
-      { base: '#00a884', light: '#00c49a' }
-    ];
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-      hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    const colorSet = colors[Math.abs(hash) % colors.length];
-    return {
-      background: `linear-gradient(135deg, ${colorSet.light} 0%, ${colorSet.base} 100%)`,
-      color: '#ffffff'
-    };
   };
 
   const getNameColor = (name: string) => {
@@ -65,19 +35,10 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, pars
 
   return (
     <div className={`flex w-full mb-[2px] transition-all group ${isMe ? 'justify-end pl-12' : 'justify-start pr-12'}`}>
-      {!isMe && (
-        <div 
-          className="w-8 h-8 rounded-full shrink-0 mr-2 mt-1 flex items-center justify-center text-[10px] font-bold shadow-sm select-none border border-white/20"
-          style={getAvatarStyles(sender)}
-        >
-          {getInitials(sender)}
-        </div>
-      )}
-
       <div 
         className={`relative max-w-full flex flex-col min-w-[70px] ${isMe ? 'message-out' : 'message-in'}`} 
         style={{ 
-          borderRadius: isMe ? '12px 12px 0 12px' : '0 12px 12px 12px',
+          borderRadius: isMe ? '8px 0 8px 8px' : '0 8px 8px 8px',
           padding: (mediaUrl || isViewOnce) ? '4px' : '6px 9px 6px 11px'
         }}
       >
@@ -112,14 +73,12 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, pars
         )}
 
         {text && (
-          <div className={`relative flex flex-col ${mediaUrl || isViewOnce ? 'px-2 pb-1' : ''}`}>
-            <div className="text-[14.5px] text-[#111b21] whitespace-pre-wrap break-words leading-[20px] pr-2">
+          <div className={`flex flex-wrap items-end gap-x-2 gap-y-1 ${mediaUrl || isViewOnce ? 'px-2 pb-1' : ''}`}>
+            <div className="bubble-text min-w-0 text-[14.5px] text-[#111b21] whitespace-pre-wrap break-words leading-[20px]">
               {text}
-              <span className="inline-block w-[155px] h-[5px] pointer-events-none"></span>
             </div>
-            
-            <div className="absolute bottom-[-1px] right-[-3px] flex items-center gap-[3px] select-none pointer-events-none bg-inherit pl-3 pt-2 rounded-tl-[12px]">
-              <span className="text-[9px] text-[#667781] font-bold opacity-60 leading-none whitespace-nowrap">
+            <div className="bubble-time ml-auto flex items-center gap-[3px] select-none pb-0.5">
+              <span className="text-[11px] text-[#667781] leading-tight">
                 {displayTimestamp}
               </span>
               {isMe && (

@@ -55,3 +55,9 @@ export function parseChatTimestamp(timestamp: string, order: DateOrder): ParsedC
   const key = [String(year).padStart(4, '0'), String(month).padStart(2, '0'), String(day).padStart(2, '0')].join('-');
   return { key, label: day + ' ' + MONTHS[month - 1] + ' ' + year, time: raw.time };
 }
+
+export function inDateRange(timestamp: string, order: DateOrder, range: { from: string; to: string }) {
+  if (!range.from && !range.to) return true;
+  const key = parseChatTimestamp(timestamp, order)?.key;
+  return !!key && (!range.from || key >= range.from) && (!range.to || key <= range.to);
+}

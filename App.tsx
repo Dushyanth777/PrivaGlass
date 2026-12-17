@@ -6,7 +6,7 @@ import { getChatFromCache, saveChatToCache } from './services/db';
 import MessageBubble from './components/MessageBubble';
 import Attachment from './components/Attachment';
 import { archiveCacheKey, restoreAttachments } from './services/cache';
-import { inferDateOrder, parseChatTimestamp } from './services/dates';
+import { inDateRange, inferDateOrder, parseChatTimestamp } from './services/dates';
 import type { DateOrder } from './services/dates';
 import { createSearch, type SearchScope } from './services/search';
 
@@ -62,7 +62,29 @@ const App: React.FC = () => {
     releaseMedia(mediaRef.current);
   }, []);
 
+  const [draft, setDraft] = useState(dateRange);
+  const [format, setFormat] = useState(dateOrderOverride);
+  const [singleDay, setSingleDay] = useState(true);
+  const invalid = !singleDay && Boolean(draft.from && draft.to && draft.from > draft.to);
+  const [offset, setOffset] = useState(0);
+  const [jump, setJump] = useState<{
+    index: number; query: string; scope: SearchScope; range: typeof dateRange;
+    top: number; limit: number;
+  } | null>(null);
+  const restoreTop = useRef<number | null>(null);
+  const target = useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    if (jump) target.current?.scrollIntoView({ block: 'center' });
+    else if (restoreTop.current !== null) {
+      scrollContainerRef.current?.scrollTo(0, restoreTop.current);
+      restoreTop.current = null;
+    }
+  }, [jump]);
+
   const resetResults = () => {
+    setJump(null);
+    setOffset(0);
     setDisplayLimit(BATCH_SIZE);
     scrollContainerRef.current?.scrollTo(0, 0);
   };
@@ -72,6 +94,29 @@ const App: React.FC = () => {
     setSearchQuery('');
     setSearchScope('messages');
     resetResults();
+  };
+
+  const openResult = (index: number) => {
+    const start = Math.max(0, index - 50);
+    const top = scrollContainerRef.current?.scrollTop ?? 0;
+    setIsSearchOpen(false);
+    setSearchQuery('');
+    setDateRange({ from: '', to: '' });
+    setOffset(start);
+    setDisplayLimit(start + BATCH_SIZE);
+    setJump({ index, query: searchQuery, scope: searchScope, range: dateRange, top, limit: displayLimit });
+  };
+
+  const returnToResults = () => {
+    if (!jump) return;
+    restoreTop.current = jump.top;
+    setSearchQuery(jump.query);
+    setSearchScope(jump.scope);
+    setIsSearchOpen(true);
+    setDateRange(jump.range);
+    setDisplayLimit(jump.limit);
+    setOffset(0);
+    setJump(null);
   };
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -106,11 +151,7 @@ const App: React.FC = () => {
 
   const dateFiltered = useMemo(() => {
     if (!dateRange.from && !dateRange.to) return state.messages;
-    return state.messages.filter(m => {
-      const date = parseChatTimestamp(m.timestamp, dateOrder)?.key;
-      return date && (!dateRange.from || date >= dateRange.from) &&
-        (!dateRange.to || date <= dateRange.to);
-    });
+    return state.messages.filter(m => inDateRange(m.timestamp, dateOrder, dateRange));
   }, [state.messages, dateRange, dateOrder]);
 
   const searching = isSearchOpen && !!searchQuery.trim();
@@ -133,14 +174,15 @@ const App: React.FC = () => {
   }, [filteredMessages, displayLimit]);
 
   const visibleMessages = useMemo(() => {
-    return filteredMessages.slice(0, displayLimit).map(msg => ({
+    return filteredMessages.slice(offset, displayLimit).map((msg, i) => ({
+      position: offset + i,
       ...msg,
       isMe: meSender ? msg.sender === meSender : false
     }));
-  }, [filteredMessages, displayLimit, meSender]);
+  }, [filteredMessages, displayLimit, meSender, offset]);
 
   const groupedMessages = useMemo(() => {
-    const groups: { key: string; label: string; messages: { msg: ChatMessage; date: ReturnType<typeof parseChatTimestamp> }[] }[] = [];
+    const groups: { key: string; label: string; messages: { msg: ChatMessage & { position: number }; date: ReturnType<typeof parseChatTimestamp> }[] }[] = [];
     visibleMessages.forEach(msg => {
       const date = parseChatTimestamp(msg.timestamp, dateOrder);
       const key = date?.key ?? msg.timestamp.split(',')[0].trim();
@@ -274,15 +316,15 @@ const App: React.FC = () => {
                 <div className="truncate">
                   <h1 className="font-semibold text-[16px] leading-tight text-[#111b21] truncate pr-4">{chatTitle}</h1>
                   <p className="text-[12px] text-[#667781] mt-0.5">
-                    {isBackgroundLoading ? 'Syncing assets...' : `${state.messages.length.toLocaleString()} messages`}
-                    {(dateRange.from || dateRange.to) && <span className="ml-2 text-[#00a884] font-bold">• Filtered</span>}
+                    {isBackgroundLoading ? 'Syncing assets...' : `${dateFiltered.length.toLocaleString()} messages`}
+                    {(dateRange.from || dateRange.to) && <span className="ml-2 text-[#00a884] font-bold">• {dateRange.from === dateRange.to ? dateRange.from : [dateRange.from || "Start", dateRange.to || "End"].join(" – ")}</span>}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-1 text-[#667781]">
                  {state.messages.length > 0 && (
                    <label className="cursor-pointer rounded-full px-2 py-2 text-xs font-semibold hover:bg-black/5">
-                     Open archive
+                     <span className="hidden sm:inline">Open archive</span><span className="sm:hidden text-xl" aria-label="Open archive">＋</span>
                      <input type="file" accept=".txt,.zip" onChange={handleFileUpload} className="sr-only" />
                    </label>
                  )}
@@ -290,7 +332,7 @@ const App: React.FC = () => {
                   <>
                     <div className="relative">
                       <button 
-                        onClick={() => setIsDateFilterOpen(!isDateFilterOpen)} 
+                        onClick={() => { setSingleDay(dateRange.from === dateRange.to); setDraft(dateRange); setFormat(dateOrderOverride); setIsDateFilterOpen(!isDateFilterOpen); }}
                         className={`p-2.5 rounded-full transition-all active:scale-90 ${(dateRange.from || dateRange.to) ? 'text-[#00a884] bg-[#00a884]/10' : 'hover:bg-black/5'}`}
                         title="Date Filter"
                       >
@@ -298,62 +340,62 @@ const App: React.FC = () => {
                       </button>
                       
                       {isDateFilterOpen && (
-                        <div className="absolute right-0 top-12 w-64 glass-panel shadow-2xl rounded-2xl p-5 z-50 border border-[#d1d7db]/40 animate-in">
-                          <h3 className="text-[13px] font-bold text-[#111b21] mb-4 uppercase tracking-wider opacity-60">Filter Archive</h3>
-                          <div className="space-y-4">
-                             <label className="block text-[10px] font-bold tracking-wider text-[#667781]">
-                               EXPORT DATE FORMAT
-                               <select value={dateOrderOverride} onChange={e => {
-                                 setDateOrderOverride(e.target.value as DateOrder | '');
-                                 resetResults();
-                               }} className="mt-1 w-full rounded-xl border border-[#d1d7db] bg-white px-3 py-2 text-sm">
-                                 <option value="">{inferredDateOrder ? 'Detected: ' + inferredDateOrder : 'Default: day / month / year'}</option>
-                                 <option value="DMY">Day / month / year</option>
-                                 <option value="MDY">Month / day / year</option>
-                                 <option value="YMD">Year / month / day</option>
-                               </select>
-                             </label>
-                             {!inferredDateOrder && !dateOrderOverride && (
-                               <p className="text-xs text-[#667781]">This export’s date order is ambiguous. Choose the format if dates look wrong.</p>
-                             )}
-                            <div>
-                              <label className="block text-[10px] font-bold text-[#667781] mb-1">START DATE</label>
-                              <input 
-                                type="date" 
-                                className="w-full bg-white/50 border border-[#d1d7db] rounded-xl px-3 py-2 text-[14px] outline-none focus:border-[#00a884] transition-all"
-                                value={dateRange.from}
-                                onChange={(e) => { setDateRange(prev => ({ ...prev, from: e.target.value })); resetResults(); }}
-                              />
+                        <div className="filter-layer" onClick={() => setIsDateFilterOpen(false)}
+                          onKeyDown={e => { if (e.key === 'Escape') setIsDateFilterOpen(false); }}>
+                          <form className="filter-card" aria-label="Filter Archive" onClick={e => e.stopPropagation()}
+                            onSubmit={e => {
+                              e.preventDefault();
+                              if (invalid) return;
+                              setDateRange(singleDay ? { from: draft.from, to: draft.from } : draft);
+                              setDateOrderOverride(format);
+                              resetResults();
+                              setIsDateFilterOpen(false);
+                            }}>
+                            <div className="flex items-center justify-between">
+                              <h2 className="text-lg font-semibold">Filter archive</h2>
+                              <button type="button" aria-label="Close filter" className="text-xl px-2" onClick={() => setIsDateFilterOpen(false)}>×</button>
                             </div>
-                            <div>
-                              <label className="block text-[10px] font-bold text-[#667781] mb-1">END DATE</label>
-                              <input 
-                                type="date" 
-                                className="w-full bg-white/50 border border-[#d1d7db] rounded-xl px-3 py-2 text-[14px] outline-none focus:border-[#00a884] transition-all"
-                                value={dateRange.to}
-                                onChange={(e) => { setDateRange(prev => ({ ...prev, to: e.target.value })); resetResults(); }}
-                              />
+                            <label>Export date format
+                              <select value={format} onChange={e => setFormat(e.target.value as DateOrder | '')}>
+                                <option value="">Auto ({inferredDateOrder || 'DMY'})</option>
+                                <option value="DMY">Day / month / year</option>
+                                <option value="MDY">Month / day / year</option>
+                                <option value="YMD">Year / month / day</option>
+                              </select>
+                            </label>
+                            {!inferredDateOrder && !format && <p className="text-xs">Dates are ambiguous. Check the export format above.</p>}
+                            <div className="flex rounded-xl bg-[#f0f2f5] p-1 text-sm" role="group" aria-label="Filter mode">
+                              {[true, false].map(exact => (
+                                <button key={String(exact)} type="button" aria-pressed={singleDay === exact}
+                                  className="flex-1 rounded-lg py-2 aria-pressed:bg-white aria-pressed:shadow-sm aria-pressed:text-emerald-800"
+                                  onClick={() => {
+                                    if (exact === singleDay) return;
+                                    setSingleDay(exact);
+                                    setDraft({ from: draft.from || draft.to, to: '' });
+                                  }}>
+                                  {exact ? 'Exact date' : 'Date range'}
+                                </button>
+                              ))}
                             </div>
-                            <div className="flex gap-2 pt-2">
-                              <button 
-                                className="flex-1 py-2 text-[12px] font-bold text-[#667781] hover:bg-black/5 rounded-xl transition-colors"
-                                onClick={() => { setDateRange({ from: '', to: '' }); resetResults(); }}
-                              >
-                                Clear
-                              </button>
-                              <button 
-                                className="flex-1 py-2 text-[12px] font-bold bg-[#00a884] text-white rounded-xl hover:bg-[#008f72] shadow-lg shadow-[#00a884]/20 transition-all active:scale-95"
-                                onClick={() => { setIsDateFilterOpen(false); resetResults(); }}
-                              >
-                                Apply
-                              </button>
+                            <label>{singleDay ? 'Exact date' : 'Start date'}
+                              <input autoFocus type="date" value={draft.from}
+                                onChange={e => setDraft({ ...draft, from: e.target.value })} /></label>
+                            {!singleDay && <label>End date<input type="date" value={draft.to}
+                              onChange={e => setDraft({ ...draft, to: e.target.value })} /></label>}
+                            {invalid && <p role="alert" className="text-sm text-red-700">End date must be on or after start date.</p>}
+                            <div className="flex justify-end gap-3">
+                              <button type="button" className="px-4 text-emerald-800" onClick={() => {
+                                const empty = { from: '', to: '' };
+                                setDraft(empty); setDateRange(empty); resetResults();
+                              }}>Clear</button>
+                              <button disabled={invalid} className="rounded-full bg-emerald-700 text-white px-6 py-2 disabled:opacity-40">Apply</button>
                             </div>
-                          </div>
+                          </form>
                         </div>
                       )}
                     </div>
 
-                    <button aria-label="Search chat" onClick={() => { setIsDateFilterOpen(false); setIsSearchOpen(true); }} className="p-2.5 hover:bg-black/5 rounded-full transition-all active:scale-90">
+                    <button aria-label="Search chat" onClick={() => { setIsDateFilterOpen(false); if (jump) resetResults(); setIsSearchOpen(true); }} className="p-2.5 hover:bg-black/5 rounded-full transition-all active:scale-90">
                       <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M15.9 14.3H15l-.3-.3c1-1.1 1.6-2.7 1.6-4.3 0-3.7-3-6.7-6.7-6.7S3 6 3 9.7s3 6.7 6.7 6.7c1.6 0 3.2-.6 4.3-1.6l.3.3v.9l5.1 5.1 1.5-1.5-5-5.3zm-6.2 0c-2.6 0-4.6-2.1-4.6-4.6s2.1-4.6 4.6-4.6 4.6 2.1 4.6 4.6-2 4.6-4.6 4.6z"></path></svg>
                     </button>
                     <button onClick={() => setShowMediaGallery(true)} className="p-2.5 hover:bg-black/5 rounded-full transition-all active:scale-90" title="Gallery">
@@ -402,41 +444,54 @@ const App: React.FC = () => {
           )}
         </header>
 
-        <main ref={scrollContainerRef} onScroll={handleScroll} className="flex-grow overflow-y-auto z-10 px-3 md:px-12 lg:px-48 xl:px-[24rem]">
+        {jump && <button className="return-link" onClick={returnToResults}>← Back to search results</button>}
+        <main ref={scrollContainerRef} onScroll={handleScroll} className="chat-feed flex-grow overflow-y-auto z-10">
           {state.loading ? (
              <div className="flex flex-col items-center justify-center h-full">
                <div className="w-12 h-12 border-[3px] border-[#00a884] border-t-transparent rounded-full animate-spin"></div>
                <p className="mt-5 text-[#667781] text-[12px] font-bold uppercase tracking-widest animate-pulse">Scanning Data...</p>
              </div>
           ) : state.messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full p-6 text-center">
+            <div className="flex flex-col items-center justify-center min-h-full py-5 text-center">
+              {state.error && <p role="alert" className="bg-white rounded-xl p-3 mb-3 text-red-700">{state.error}</p>}
               <div className="glass-panel p-12 rounded-[2.5rem] shadow-[0_20px_60px_-15px_rgba(0,0,0,0.1)] max-w-sm animate-in relative overflow-hidden group">
                 <div className="mb-8 flex justify-center text-[#00a884]">
                   <svg viewBox="0 0 24 24" width="72" height="72" fill="currentColor"><path d="M12.072 1.761C6.462 1.761 1.875 6.348 1.875 11.958c0 1.792.463 3.535 1.341 5.068L1.875 22.239l5.347-1.341c1.47.8 3.12 1.22 4.85 1.22 5.61 0 10.197-4.587 10.197-10.197 0-5.61-4.587-10.197-10.197-10.197zm0 18.654c-1.577 0-3.116-.421-4.46-1.22l-.318-.188-3.321.831.846-3.238-.208-.332a8.423 8.423 0 01-1.293-4.321c0-4.665 3.796-8.461 8.461-8.461 4.665 0 8.461 3.796 8.461 8.461 0 4.665-3.796 8.461-8.461 8.461z"></path></svg>
                 </div>
-                <h2 className="text-2xl font-bold text-[#111b21] mb-2 tracking-tight">PrivaGlass</h2>
-                <p className="text-[#667781] text-[14px] mb-12 leading-relaxed">A high-fidelity WhatsApp chat reader for your exported memories. 100% private and <b>runs locally</b> in your browser.</p>
-                <label className="block w-full cursor-pointer bg-[#00a884] hover:bg-[#008f72] text-white py-4 rounded-2xl font-bold shadow-[0_10px_25px_rgba(0,168,132,0.4)] transition-all active:scale-95 mb-4 pulse-button text-[15px]">
-                  Choose Archive
+                <h2 className="text-2xl font-bold text-[#111b21] mb-2 tracking-tight">Your chat archive</h2>
+                <p className="text-[#667781] text-[14px] mb-6 leading-relaxed">Open a WhatsApp chat export to browse messages, search by date and view shared media.</p>
+                <label className="block w-full cursor-pointer bg-[#00a884] hover:bg-[#008f72] text-white py-4 rounded-2xl font-bold shadow-[0_10px_25px_rgba(0,168,132,0.4)] transition-all active:scale-95 mb-4  text-[15px]">
+                  Open chat
                   <input type="file" accept=".txt,.zip" onChange={handleFileUpload} className="hidden" />
                 </label>
-                <div className="pt-8 border-t border-black/5">
-                  <p className="text-[10px] text-[#667781] uppercase tracking-[0.2em] font-bold">Privacy Focused • Client-Side Only</p>
+                <div className="pt-4 border-t border-black/5">
+                  <p className="text-[10px] text-[#667781] uppercase tracking-[0.2em] font-bold">TXT or ZIP · Opens locally</p>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="py-6 space-y-1">
+            <div className="py-3">
+              {offset > 0 && <button className="date-chip block mx-auto" onClick={() => {
+                const el = scrollContainerRef.current!;
+                const height = el.scrollHeight;
+                setOffset(Math.max(0, offset - BATCH_SIZE));
+                requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - height; });
+              }}>Load earlier messages</button>}
               {groupedMessages.length > 0 ? (
                 groupedMessages.map((group, groupIndex) => (
                   <div key={group.key + '-' + groupIndex}>
-                    <div className="sticky top-6 flex justify-center z-20 my-8">
-                      <span className="glass-panel text-[#54656f] text-[11px] px-4 py-2 rounded-xl shadow-sm uppercase font-bold tracking-wider border border-white/50">
-                        {group.label}
-                      </span>
+                    <div className="flex justify-center py-3">
+                      {isSearchOpen ? (
+                        <button className="date-chip" title="View in full chat" onClick={() => {
+                          const first = group.messages[0].msg;
+                          const index = state.messages.indexOf(filteredMessages[first.position]);
+                          if (index >= 0) openResult(index);
+                        }}>{group.label} ↗</button>
+                      ) : <span className="date-chip">{group.label}</span>}
                     </div>
-                    {group.messages.map(({ msg, date }, idx) => (
-                      <div key={idx} className="animate-msg">
+                    {group.messages.map(({ msg, date }) => (
+                      <div key={msg.position} ref={jump?.index === msg.position ? target : undefined}
+                        className={jump?.index === msg.position ? 'animate-msg selected-row' : 'animate-msg'}>
                         <MessageBubble message={msg} parsedTimestamp={date} onImageClick={setLightboxImage}
                           showSender={searching && searchScope === 'senders'} />
                       </div>
@@ -464,21 +519,6 @@ const App: React.FC = () => {
           )}
         </main>
 
-        <footer className="h-[40px] px-6 flex items-center justify-between z-30 shrink-0 bg-[#f0f2f5] border-t border-[#d1d7db] text-[11px] text-[#667781] font-medium overflow-hidden">
-          <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#00a884]"></span>
-              Local Only
-            </span>
-            <span className="opacity-40">|</span>
-            <span>MIT License</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span>© 2025 PrivaGlass Contributors</span>
-            <span className="opacity-40">•</span>
-            <a href="https://github.com/Dushyanth777/PrivaGlass" target="_blank" rel="noreferrer" className="hover:text-[#00a884] transition-colors">GitHub</a>
-          </div>
-        </footer>
       </div>
 
       {showMediaGallery && (

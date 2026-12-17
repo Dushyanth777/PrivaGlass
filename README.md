@@ -26,6 +26,8 @@ PrivaGlass is a high-fidelity local viewer for WhatsApp chat exports. It transfo
 3.  **Import**: Select your exported `.zip` (for media) or `.txt` (text only) file.
 4.  **Explore**: Scroll through your memories with the familiar look and feel you love.
 
+Use the magnifying glass to search. **Messages** matches text, captions, and attachment filenames. Choose **Senders** to find a name or phone number. Both modes respect the active date range. **Clear date filter** expands the search to the whole chat and keeps your query.
+
 ---
 
 ## 🛠️ Technical Stack

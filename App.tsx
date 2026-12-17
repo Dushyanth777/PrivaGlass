@@ -8,6 +8,7 @@ import Attachment from './components/Attachment';
 import { archiveCacheKey, restoreAttachments } from './services/cache';
 import { inferDateOrder, parseChatTimestamp } from './services/dates';
 import type { DateOrder } from './services/dates';
+import { createSearch, type SearchScope } from './services/search';
 
 const BATCH_SIZE = 500;
 const releaseMedia = (assets: ReadonlyMap<string, string>) => {
@@ -29,6 +30,7 @@ const App: React.FC = () => {
   const [isBackgroundLoading, setIsBackgroundLoading] = useState(false);
   const [meSender, setMeSender] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<SearchScope>('messages');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [showMediaGallery, setShowMediaGallery] = useState(false);
@@ -60,18 +62,17 @@ const App: React.FC = () => {
     releaseMedia(mediaRef.current);
   }, []);
 
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && !state.loading && state.messages.length > 0) {
-          setDisplayLimit(prev => prev + BATCH_SIZE);
-        }
-      },
-      { root: scrollContainerRef.current, threshold: 0.1 }
-    );
-    if (loadMoreRef.current) observer.observe(loadMoreRef.current);
-    return () => observer.disconnect();
-  }, [state.messages.length, state.loading]);
+  const resetResults = () => {
+    setDisplayLimit(BATCH_SIZE);
+    scrollContainerRef.current?.scrollTo(0, 0);
+  };
+
+  const closeSearch = () => {
+    setIsSearchOpen(false);
+    setSearchQuery('');
+    setSearchScope('messages');
+    resetResults();
+  };
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const top = e.currentTarget.scrollTop;
@@ -103,24 +104,33 @@ const App: React.FC = () => {
   const inferredDateOrder = useMemo(() => inferDateOrder(state.messages), [state.messages]);
   const dateOrder = dateOrderOverride || inferredDateOrder || 'DMY';
 
-  const filteredMessages = useMemo(() => {
-    let msgs = state.messages;
-    const q = searchQuery.toLowerCase().trim();
-    if (q) {
-      msgs = msgs.filter(m => 
-        m.text.toLowerCase().includes(q) || 
-        m.sender.toLowerCase().includes(q)
-      );
-    }
-    if (dateRange.from || dateRange.to) {
-      msgs = msgs.filter(m => {
-        const date = parseChatTimestamp(m.timestamp, dateOrder)?.key;
-        return date && (!dateRange.from || date >= dateRange.from) &&
-          (!dateRange.to || date <= dateRange.to);
-      });
-    }
-    return msgs;
-  }, [state.messages, searchQuery, dateRange, dateOrder]);
+  const dateFiltered = useMemo(() => {
+    if (!dateRange.from && !dateRange.to) return state.messages;
+    return state.messages.filter(m => {
+      const date = parseChatTimestamp(m.timestamp, dateOrder)?.key;
+      return date && (!dateRange.from || date >= dateRange.from) &&
+        (!dateRange.to || date <= dateRange.to);
+    });
+  }, [state.messages, dateRange, dateOrder]);
+
+  const searching = isSearchOpen && !!searchQuery.trim();
+  const search = useMemo(() => searching ? createSearch(dateFiltered, searchScope) : null,
+    [dateFiltered, searchScope, searching]);
+  const filteredMessages = useMemo(() => search ? search(searchQuery) : dateFiltered,
+    [search, searchQuery, dateFiltered]);
+
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || displayLimit >= filteredMessages.length) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setDisplayLimit(limit => limit + BATCH_SIZE);
+      },
+      { root: scrollContainerRef.current, threshold: 0.1 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [filteredMessages, displayLimit]);
 
   const visibleMessages = useMemo(() => {
     return filteredMessages.slice(0, displayLimit).map(msg => ({
@@ -160,9 +170,8 @@ const App: React.FC = () => {
     setIsBackgroundLoading(false);
     setState(prev => ({ ...prev, loading: true, error: null, messages: [], stats: null }));
     setMeSender(null);
-    setDisplayLimit(BATCH_SIZE);
-    setSearchQuery('');
-    setIsSearchOpen(false);
+    closeSearch();
+    setIsDateFilterOpen(false);
     setDateRange({ from: '', to: '' });
     setDateOrderOverride('');
 
@@ -255,7 +264,7 @@ const App: React.FC = () => {
       <div className="flex flex-col flex-grow relative chat-container">
         <div className="whatsapp-bg"></div>
         
-        <header className={`h-[60px] px-4 flex items-center justify-between z-30 shrink-0 transition-all duration-300 ${scrolled ? 'glass-panel shadow-md h-[64px]' : 'bg-[#f0f2f5] border-b border-[#d1d7db]'}`}>
+        <header className={`${isSearchOpen ? 'h-[80px]' : 'h-[60px]'} px-4 flex items-center justify-between z-30 shrink-0 transition-all duration-300 ${scrolled ? 'glass-panel shadow-md' : 'bg-[#f0f2f5] border-b border-[#d1d7db]'}`}>
           {!isSearchOpen ? (
             <>
               <div className="flex items-center min-w-0">
@@ -296,7 +305,7 @@ const App: React.FC = () => {
                                EXPORT DATE FORMAT
                                <select value={dateOrderOverride} onChange={e => {
                                  setDateOrderOverride(e.target.value as DateOrder | '');
-                                 setDisplayLimit(BATCH_SIZE);
+                                 resetResults();
                                }} className="mt-1 w-full rounded-xl border border-[#d1d7db] bg-white px-3 py-2 text-sm">
                                  <option value="">{inferredDateOrder ? 'Detected: ' + inferredDateOrder : 'Default: day / month / year'}</option>
                                  <option value="DMY">Day / month / year</option>
@@ -313,7 +322,7 @@ const App: React.FC = () => {
                                 type="date" 
                                 className="w-full bg-white/50 border border-[#d1d7db] rounded-xl px-3 py-2 text-[14px] outline-none focus:border-[#00a884] transition-all"
                                 value={dateRange.from}
-                                onChange={(e) => setDateRange(prev => ({ ...prev, from: e.target.value }))}
+                                onChange={(e) => { setDateRange(prev => ({ ...prev, from: e.target.value })); resetResults(); }}
                               />
                             </div>
                             <div>
@@ -322,19 +331,19 @@ const App: React.FC = () => {
                                 type="date" 
                                 className="w-full bg-white/50 border border-[#d1d7db] rounded-xl px-3 py-2 text-[14px] outline-none focus:border-[#00a884] transition-all"
                                 value={dateRange.to}
-                                onChange={(e) => setDateRange(prev => ({ ...prev, to: e.target.value }))}
+                                onChange={(e) => { setDateRange(prev => ({ ...prev, to: e.target.value })); resetResults(); }}
                               />
                             </div>
                             <div className="flex gap-2 pt-2">
                               <button 
                                 className="flex-1 py-2 text-[12px] font-bold text-[#667781] hover:bg-black/5 rounded-xl transition-colors"
-                                onClick={() => { setDateRange({ from: '', to: '' }); setDisplayLimit(BATCH_SIZE); }}
+                                onClick={() => { setDateRange({ from: '', to: '' }); resetResults(); }}
                               >
                                 Clear
                               </button>
                               <button 
                                 className="flex-1 py-2 text-[12px] font-bold bg-[#00a884] text-white rounded-xl hover:bg-[#008f72] shadow-lg shadow-[#00a884]/20 transition-all active:scale-95"
-                                onClick={() => { setIsDateFilterOpen(false); setDisplayLimit(BATCH_SIZE); }}
+                                onClick={() => { setIsDateFilterOpen(false); resetResults(); }}
                               >
                                 Apply
                               </button>
@@ -344,7 +353,7 @@ const App: React.FC = () => {
                       )}
                     </div>
 
-                    <button onClick={() => setIsSearchOpen(true)} className="p-2.5 hover:bg-black/5 rounded-full transition-all active:scale-90">
+                    <button aria-label="Search chat" onClick={() => { setIsDateFilterOpen(false); setIsSearchOpen(true); }} className="p-2.5 hover:bg-black/5 rounded-full transition-all active:scale-90">
                       <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M15.9 14.3H15l-.3-.3c1-1.1 1.6-2.7 1.6-4.3 0-3.7-3-6.7-6.7-6.7S3 6 3 9.7s3 6.7 6.7 6.7c1.6 0 3.2-.6 4.3-1.6l.3.3v.9l5.1 5.1 1.5-1.5-5-5.3zm-6.2 0c-2.6 0-4.6-2.1-4.6-4.6s2.1-4.6 4.6-4.6 4.6 2.1 4.6 4.6-2 4.6-4.6 4.6z"></path></svg>
                     </button>
                     <button onClick={() => setShowMediaGallery(true)} className="p-2.5 hover:bg-black/5 rounded-full transition-all active:scale-90" title="Gallery">
@@ -355,18 +364,40 @@ const App: React.FC = () => {
               </div>
             </>
           ) : (
-            <div className="flex items-center w-full animate-in search-transition">
-              <button onClick={() => { setIsSearchOpen(false); setSearchQuery(''); setDisplayLimit(BATCH_SIZE); }} className="p-2 text-[#00a884] hover:bg-[#00a884]/10 rounded-full mr-2 transition-colors">
-                <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"></path></svg>
-              </button>
-              <input 
-                autoFocus 
-                type="text" 
-                placeholder="Search messages..." 
-                value={searchQuery} 
-                onChange={(e) => setSearchQuery(e.target.value)} 
-                className="w-full bg-white/70 backdrop-blur rounded-full px-5 py-2 text-[14px] focus:outline-none shadow-sm border border-[#d1d7db]/40" 
-              />
+            <div className="w-full min-w-0">
+              <div className="flex items-center gap-2">
+                <button aria-label="Close search" onClick={closeSearch} className="p-1 text-[#00a884] hover:bg-[#00a884]/10 rounded-full">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"></path></svg>
+                </button>
+                <select aria-label="Search in" value={searchScope}
+                  onChange={e => { setSearchScope(e.target.value as SearchScope); resetResults(); }}
+                  className="rounded-lg bg-white border border-[#d1d7db] px-1 py-2 text-sm">
+                  <option value="messages">Messages</option>
+                  <option value="senders">Senders</option>
+                </select>
+                <input
+                  autoFocus
+                  type="search"
+                  aria-label={searchScope === 'messages' ? 'Search messages and filenames' : 'Search senders'}
+                  placeholder={searchScope === 'messages' ? 'Text or filename' : 'Name or number'}
+                  value={searchQuery}
+                  onChange={e => { setSearchQuery(e.target.value); resetResults(); }}
+                  onKeyDown={e => { if (e.key === 'Escape') closeSearch(); }}
+                  className="min-w-0 flex-1 bg-white rounded-full px-3 py-2 text-sm border border-[#d1d7db]"
+                />
+              </div>
+              <div className="mt-1 flex items-center gap-3 pl-1 text-xs text-[#54656f]">
+                <span role="status">
+                  {isBackgroundLoading ? 'Loading messages…' :
+                    `${filteredMessages.length.toLocaleString()} ${filteredMessages.length === 1 ? 'message' : 'messages'}`}
+                </span>
+                {(dateRange.from || dateRange.to) && (
+                  <button className="font-semibold text-[#087f6a] hover:underline"
+                    onClick={() => { setDateRange({ from: '', to: '' }); resetResults(); }}>
+                    Clear date filter
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </header>
@@ -406,11 +437,14 @@ const App: React.FC = () => {
                     </div>
                     {group.messages.map(({ msg, date }, idx) => (
                       <div key={idx} className="animate-msg">
-                        <MessageBubble message={msg} parsedTimestamp={date} onImageClick={setLightboxImage} />
+                        <MessageBubble message={msg} parsedTimestamp={date} onImageClick={setLightboxImage}
+                          showSender={searching && searchScope === 'senders'} />
                       </div>
                     ))}
                   </div>
                 ))
+              ) : isBackgroundLoading ? (
+                <p className="py-24 text-center text-[#667781]">Loading messages…</p>
               ) : (
                 <div className="flex flex-col items-center justify-center py-24 text-[#667781] animate-in">
                    <div className="w-16 h-16 bg-[#dfe5e7] rounded-full flex items-center justify-center mb-4">
@@ -418,7 +452,7 @@ const App: React.FC = () => {
                    </div>
                    <p className="text-[15px] font-medium">No records found matching filters.</p>
                    <button 
-                    onClick={() => { setDateRange({ from: '', to: '' }); setSearchQuery(''); }}
+                    onClick={() => { setDateRange({ from: '', to: '' }); setSearchQuery(''); resetResults(); }}
                     className="mt-4 text-[#00a884] font-bold text-[13px] uppercase hover:underline"
                    >
                      Reset Filters
@@ -488,19 +522,6 @@ const App: React.FC = () => {
           to { transform: translateX(0); }
         }
         .animate-slide-left { animation: slideLeft 0.3s cubic-bezier(0.1, 0.9, 0.2, 1) forwards; }
-        
-        input[type="date"]::-webkit-calendar-picker-indicator {
-          background: transparent;
-          bottom: 0;
-          color: transparent;
-          cursor: pointer;
-          height: auto;
-          left: 0;
-          position: absolute;
-          right: 0;
-          top: 0;
-          width: auto;
-        }
       `}</style>
     </div>
   );

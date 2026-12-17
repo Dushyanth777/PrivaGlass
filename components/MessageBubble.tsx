@@ -5,11 +5,12 @@ import Attachment from './Attachment';
 
 interface Props {
   message: ChatMessage;
+  showSender?: boolean;
   onImageClick: (url: string) => void;
   parsedTimestamp: ParsedChatTimestamp | null;
 }
 
-const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, parsedTimestamp }) => {
+const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, parsedTimestamp, showSender }) => {
   const { sender, text, timestamp, isMe, mediaUrl, isViewOnce, attachmentName } = message;
   const displayTimestamp = parsedTimestamp
     ? [parsedTimestamp.label, parsedTimestamp.time].filter(Boolean).join(' • ')
@@ -80,7 +81,7 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, pars
           padding: (mediaUrl || isViewOnce) ? '4px' : '6px 9px 6px 11px'
         }}
       >
-        {!isMe && (
+        {(!isMe || showSender) && (
           <div 
             className={`text-[12.5px] font-bold mb-0.5 px-0.5 truncate tracking-tight select-none ${(mediaUrl || isViewOnce) ? 'pt-1 pl-2' : ''}`}
             style={{ color: getNameColor(sender) }}

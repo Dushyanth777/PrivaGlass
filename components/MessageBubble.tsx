@@ -1,72 +1,19 @@
 import React from 'react';
-import { ChatMessage } from '../types';
+import type { ChatMessage } from '../types';
+import type { ParsedChatTimestamp } from '../services/dates';
+import Attachment from './Attachment';
 
 interface Props {
   message: ChatMessage;
-  onImageClick?: (url: string) => void;
+  onImageClick: (url: string) => void;
+  parsedTimestamp: ParsedChatTimestamp | null;
 }
 
-const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick }) => {
-  const { sender, text, timestamp, isMe, mediaUrl, isViewOnce } = message;
-
-  /**
-   * Transforms numeric date strings (e.g., "5/26/23", "26/05/23") 
-   * into "26 May 2023" format.
-   */
-  const formatFullDate = (dateStr: string) => {
-    if (!dateStr) return '';
-    
-    const parts = dateStr.split(/[\/\.\-]/).map(p => p.trim());
-    if (parts.length < 2) return dateStr;
-    
-    let day: number, monthIdx: number, year: number;
-
-    const p0 = parseInt(parts[0]);
-    const p1 = parseInt(parts[1]);
-
-    // Detection logic for DD/MM vs MM/DD
-    if (p0 > 12) {
-      day = p0;
-      monthIdx = p1 - 1;
-    } else if (p1 > 12) {
-      day = p1;
-      monthIdx = p0 - 1;
-    } else {
-      // Default to DD/MM for international exports
-      day = p0;
-      monthIdx = p1 - 1;
-    }
-
-    if (parts[2]) {
-      year = parseInt(parts[2]);
-      if (year < 100) year += 2000;
-    } else {
-      year = new Date().getFullYear();
-    }
-    
-    const months = [
-      "January", "February", "March", "April", "May", "June", 
-      "July", "August", "September", "October", "November", "December"
-    ];
-    
-    const monthName = months[monthIdx] || parts[1];
-    return `${day} ${monthName} ${year}`;
-  };
-
-  const cleanTimestamp = timestamp.replace(/[\[\]]/g, '');
-  const commaIndex = cleanTimestamp.indexOf(',');
-  
-  let datePart = '';
-  let timePart = '';
-
-  if (commaIndex !== -1) {
-    datePart = cleanTimestamp.substring(0, commaIndex).trim();
-    timePart = cleanTimestamp.substring(commaIndex + 1).trim().toLowerCase();
-  } else {
-    datePart = cleanTimestamp.trim();
-  }
-  
-  const displayTimestamp = `${formatFullDate(datePart)}${timePart ? ` • ${timePart}` : ''}`;
+const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick, parsedTimestamp }) => {
+  const { sender, text, timestamp, isMe, mediaUrl, isViewOnce, attachmentName } = message;
+  const displayTimestamp = parsedTimestamp
+    ? [parsedTimestamp.label, parsedTimestamp.time].filter(Boolean).join(' • ')
+    : timestamp;
 
   const formatSenderName = (name: string) => {
     if (isMe) return sender;
@@ -156,30 +103,10 @@ const MessageBubble: React.FC<Props> = React.memo(({ message, onImageClick }) =>
           </div>
         )}
 
-        {mediaUrl && !isViewOnce && (
-          <div 
-            className="relative rounded-[8px] overflow-hidden cursor-pointer bg-black/5 mb-1 group/media"
-            onClick={() => onImageClick?.(mediaUrl)}
-            style={{ minWidth: '240px' }}
-          >
-            <img 
-              src={mediaUrl} 
-              alt="Media" 
-              className="max-h-[420px] min-h-[150px] object-cover w-full block" 
-              loading="lazy"
-            />
-            {!text && (
-              <div className="absolute bottom-1 right-1 flex items-center gap-[3px] select-none pointer-events-none bg-black/40 backdrop-blur px-2 py-1 rounded-full">
-                <span className="text-[9px] text-white font-bold tracking-tight whitespace-nowrap">
-                  {displayTimestamp}
-                </span>
-                {isMe && (
-                  <span className="text-white flex items-center">
-                    <svg viewBox="0 0 16 11" width="12" height="8" fill="none"><path d="M1 5.5L4.5 9L10 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /><path d="M5.5 5.5L9 9L14.5 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                  </span>
-                )}
-              </div>
-            )}
+        {mediaUrl && attachmentName && !isViewOnce && (
+          <div className="mb-1 min-w-[min(240px,55vw)] overflow-hidden rounded-[8px] bg-black/5">
+            <Attachment url={mediaUrl} name={attachmentName} onImageClick={onImageClick} />
+            {!text && <p className="px-2 pb-1 text-right text-[10px] text-[#667781]">{displayTimestamp}</p>}
           </div>
         )}
 

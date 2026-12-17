@@ -40,11 +40,15 @@ PrivaGlass is a high-fidelity local viewer for WhatsApp chat exports. It transfo
 ## 🛡️ Privacy Commitment
 
 PrivaGlass is built on the principle that your personal conversations should stay personal.
-- **No Tracking**: We don't use cookies or analytics.
+- **No Tracking**: We don't use analytics or third-party assets at runtime. The hosted page needs an initial load; archive viewing then works without network access.
 - **No Cloud**: There is no backend server.
 - **Open Source**: The code is transparent and auditable.
 
 ---
+
+## Development
+
+Run `npm ci` then `npm run dev`. Use `npm test` for regression tests, `npm run typecheck` to check types, and `npm run build` for the production build.
 
 ## ⚖️ License
 

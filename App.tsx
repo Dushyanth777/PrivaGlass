@@ -1,11 +1,20 @@
 
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { ChatState, ChatMessage, LocalStats } from './types';
-import { parseWhatsAppStringChunk, extractChatAndMediaFromZip, ATTACHMENT_REGEXP } from './services/parser';
+import { parseWhatsAppStringChunk, extractChatAndMediaFromZip } from './services/parser';
 import { getChatFromCache, saveChatToCache } from './services/db';
 import MessageBubble from './components/MessageBubble';
+import Attachment from './components/Attachment';
+import { archiveCacheKey, restoreAttachments } from './services/cache';
+import { inferDateOrder, parseChatTimestamp } from './services/dates';
+import type { DateOrder } from './services/dates';
 
 const BATCH_SIZE = 500;
+const releaseMedia = (assets: ReadonlyMap<string, string>) => {
+  for (const url of new Set(assets.values())) URL.revokeObjectURL(url);
+};
+const localInitials = (title: string) => title.trim().split(/\s+/).slice(0, 2)
+  .map(word => Array.from(word)[0] ?? '').join('').toUpperCase() || '?';
 
 const App: React.FC = () => {
   const [state, setState] = useState<ChatState>({
@@ -28,10 +37,10 @@ const App: React.FC = () => {
   const [dateRange, setDateRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
   const [isDateFilterOpen, setIsDateFilterOpen] = useState(false);
   
-  const lastMessageRef = useRef<ChatMessage | null>(null);
+  const [dateOrderOverride, setDateOrderOverride] = useState<DateOrder | ''>('');
+  const mediaRef = useRef<ReadonlyMap<string, string>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const accumulatedRef = useRef<ChatMessage[]>([]);
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
   const chatTitle = useMemo(() => {
@@ -43,8 +52,13 @@ const App: React.FC = () => {
   }, [state.stats, meSender]);
 
   const galleryMedia = useMemo(() => {
-    return state.messages.filter(m => m.mediaUrl);
+    return state.messages.filter(m => m.mediaUrl && m.attachmentName && !m.isViewOnce);
   }, [state.messages]);
+
+  useEffect(() => () => {
+    abortControllerRef.current?.abort();
+    releaseMedia(mediaRef.current);
+  }, []);
 
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -66,7 +80,7 @@ const App: React.FC = () => {
   };
 
   const computeStats = (messages: ChatMessage[]): LocalStats => {
-    const participants: { [name: string]: number } = {};
+    const participants: Record<string, number> = Object.create(null);
     let mediaCount = 0;
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i];
@@ -78,7 +92,7 @@ const App: React.FC = () => {
 
   const detectMeSender = (messages: ChatMessage[]) => {
     if (messages.length === 0) return;
-    const counts: Record<string, number> = {};
+    const counts: Record<string, number> = Object.create(null);
     messages.slice(0, 300).forEach(m => {
       counts[m.sender] = (counts[m.sender] || 0) + 1;
     });
@@ -86,20 +100,8 @@ const App: React.FC = () => {
     if (sorted.length > 0) setMeSender(sorted[0][0]);
   };
 
-  const parseComparableDate = (dateStr: string) => {
-    const parts = dateStr.split(/[\/\.\-]/);
-    if (parts.length < 3) return new Date(0);
-    let day = parseInt(parts[0]);
-    let month = parseInt(parts[1]) - 1;
-    let year = parseInt(parts[2]);
-    if (year < 100) year += 2000;
-    if (month > 11) {
-      const temp = day;
-      day = month + 1;
-      month = temp - 1;
-    }
-    return new Date(year, month, day);
-  };
+  const inferredDateOrder = useMemo(() => inferDateOrder(state.messages), [state.messages]);
+  const dateOrder = dateOrderOverride || inferredDateOrder || 'DMY';
 
   const filteredMessages = useMemo(() => {
     let msgs = state.messages;
@@ -111,18 +113,14 @@ const App: React.FC = () => {
       );
     }
     if (dateRange.from || dateRange.to) {
-      const fromDate = dateRange.from ? new Date(dateRange.from) : null;
-      const toDate = dateRange.to ? new Date(dateRange.to) : null;
-      if (toDate) toDate.setHours(23, 59, 59, 999);
       msgs = msgs.filter(m => {
-        const msgDate = parseComparableDate(m.timestamp.split(',')[0].trim());
-        if (fromDate && msgDate < fromDate) return false;
-        if (toDate && msgDate > toDate) return false;
-        return true;
+        const date = parseChatTimestamp(m.timestamp, dateOrder)?.key;
+        return date && (!dateRange.from || date >= dateRange.from) &&
+          (!dateRange.to || date <= dateRange.to);
       });
     }
     return msgs;
-  }, [state.messages, searchQuery, dateRange]);
+  }, [state.messages, searchQuery, dateRange, dateOrder]);
 
   const visibleMessages = useMemo(() => {
     return filteredMessages.slice(0, displayLimit).map(msg => ({
@@ -132,111 +130,122 @@ const App: React.FC = () => {
   }, [filteredMessages, displayLimit, meSender]);
 
   const groupedMessages = useMemo(() => {
-    const groups: { date: string, msgs: ChatMessage[] }[] = [];
+    const groups: { key: string; label: string; messages: { msg: ChatMessage; date: ReturnType<typeof parseChatTimestamp> }[] }[] = [];
     visibleMessages.forEach(msg => {
-      const dateKey = msg.timestamp.split(',')[0].trim();
-      if (!groups.length || groups[groups.length - 1].date !== dateKey) {
-        groups.push({ date: dateKey, msgs: [] });
+      const date = parseChatTimestamp(msg.timestamp, dateOrder);
+      const key = date?.key ?? msg.timestamp.split(',')[0].trim();
+      let group = groups[groups.length - 1];
+      if (group?.key !== key) {
+        group = { key, label: date?.label ?? key, messages: [] };
+        groups.push(group);
       }
-      groups[groups.length - 1].msgs.push(msg);
+      group.messages.push({ msg, date });
     });
     return groups;
-  }, [visibleMessages]);
+  }, [visibleMessages, dateOrder]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (abortControllerRef.current) abortControllerRef.current.abort();
-    abortControllerRef.current = new AbortController();
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const { signal } = controller;
+
+    releaseMedia(mediaRef.current);
+    mediaRef.current = new Map();
+    setLightboxImage(null);
+    setShowMediaGallery(false);
+    setIsBackgroundLoading(false);
     setState(prev => ({ ...prev, loading: true, error: null, messages: [], stats: null }));
-    accumulatedRef.current = [];
+    setMeSender(null);
     setDisplayLimit(BATCH_SIZE);
+    setSearchQuery('');
+    setIsSearchOpen(false);
     setDateRange({ from: '', to: '' });
+    setDateOrderOverride('');
 
     try {
-      let text = '';
+      const cacheId = await archiveCacheKey(file);
+      if (signal.aborted) return;
+      let text: string;
       let mediaMap = new Map<string, string>();
-      const cacheId = `wa-v3-${file.name}-${file.size}`;
-      
-      if (file.name.endsWith('.zip')) {
+      if (file.name.toLowerCase().endsWith('.zip')) {
         const result = await extractChatAndMediaFromZip(file);
+        if (signal.aborted) {
+          releaseMedia(result.mediaMap);
+          return;
+        }
         text = result.text;
         mediaMap = result.mediaMap;
+        mediaRef.current = mediaMap;
       } else {
         text = await file.text();
       }
 
-      const cached = await getChatFromCache(cacheId);
-      
+      const cached = cacheId ? await getChatFromCache(cacheId) : null;
+      if (signal.aborted) return;
       if (cached) {
-        // If we have a mediaMap, we MUST re-map even if the cache exists
-        // because Blob URLs are session-local.
-        const revived = cached.map(msg => {
-          // If the message text contains a filename, check our fresh mediaMap
-          const match = msg.text.match(ATTACHMENT_REGEXP);
-          const fileName = match ? match[0].trim() : null;
-          
-          if (fileName && mediaMap.size > 0) {
-            const freshUrl = mediaMap.get(fileName) || mediaMap.get(fileName.toLowerCase());
-            if (freshUrl) return { ...msg, mediaUrl: freshUrl };
-          }
-          
-          // Clear dead URLs if they weren't revived
-          if (msg.mediaUrl?.startsWith('blob:')) {
-            return { ...msg, mediaUrl: undefined };
-          }
-          
-          return msg;
-        });
-
+        const revived = restoreAttachments(cached, mediaMap);
         detectMeSender(revived);
-        accumulatedRef.current = revived;
-        setState(prev => ({ ...prev, messages: revived, loading: false, stats: computeStats(revived) }));
+        setState(prev => ({
+          ...prev, messages: revived, loading: false, stats: computeStats(revived),
+          error: revived.length ? null : 'No WhatsApp messages found in this archive.',
+        }));
         return;
       }
 
-      const { nextCharIndex, messages: firstBatch } = parseWhatsAppStringChunk(text, 0, 1000, mediaMap, lastMessageRef);
-      detectMeSender(firstBatch);
-      accumulatedRef.current = firstBatch;
-      setState(prev => ({ ...prev, messages: firstBatch, loading: false }));
-      
-      if (nextCharIndex < text.length) {
-        setIsBackgroundLoading(true);
-        processInChunks(text, nextCharIndex, mediaMap, cacheId);
+      const tracker: { current: ChatMessage | null } = { current: null };
+      let cursor = 0;
+      const messages: ChatMessage[] = [];
+      const parseBatch = (limit: number) => {
+        const batch = parseWhatsAppStringChunk(text, cursor, limit, mediaMap, tracker);
+        cursor = batch.nextCharIndex;
+        messages.push(...batch.messages);
+      };
+      const publishMessages = (done: boolean) => {
+        const snapshot = messages.map(message => ({ ...message }));
+        setState(prev => ({
+          ...prev, messages: snapshot, loading: false, stats: computeStats(snapshot),
+          error: done && !snapshot.length ? 'No WhatsApp messages found in this archive.' : null,
+        }));
+      };
+      const finish = () => {
+        detectMeSender(messages);
+        publishMessages(true);
+        setIsBackgroundLoading(false);
+        if (cacheId && messages.length) void saveChatToCache(cacheId, messages);
+      };
+
+      parseBatch(1000);
+      if (cursor >= text.length) {
+        finish();
       } else {
-        const finalStats = computeStats(accumulatedRef.current);
-        setState(prev => ({ ...prev, stats: finalStats }));
-        saveChatToCache(cacheId, accumulatedRef.current);
+        detectMeSender(messages);
+        publishMessages(false);
+        setIsBackgroundLoading(true);
+        const next = () => {
+          if (signal.aborted) return;
+          parseBatch(15000);
+          if (cursor >= text.length) finish();
+          else requestAnimationFrame(next);
+        };
+        requestAnimationFrame(next);
       }
-    } catch (err: any) {
-      setState(prev => ({ ...prev, loading: false, error: err.message }));
+    } catch (err) {
+      if (signal.aborted) return;
+      releaseMedia(mediaRef.current);
+      mediaRef.current = new Map();
+      setState(prev => ({
+        ...prev, loading: false,
+        error: err instanceof Error ? err.message : 'Unable to open this archive.',
+      }));
     }
   };
 
-  const processInChunks = (text: string, startIdx: number, mediaMap: Map<string, string>, cacheId: string) => {
-    let currentPos = startIdx;
-    const parseNext = () => {
-      if (abortControllerRef.current?.signal.aborted) return;
-      const { nextCharIndex, messages } = parseWhatsAppStringChunk(text, currentPos, 15000, mediaMap, lastMessageRef);
-      accumulatedRef.current = [...accumulatedRef.current, ...messages];
-      currentPos = nextCharIndex;
-      
-      if (currentPos >= text.length || accumulatedRef.current.length % 10000 === 0) {
-        setState(prev => ({ ...prev, messages: accumulatedRef.current, stats: computeStats(accumulatedRef.current) }));
-      }
-      
-      if (currentPos < text.length) {
-        requestAnimationFrame(parseNext);
-      } else {
-        setIsBackgroundLoading(false);
-        saveChatToCache(cacheId, accumulatedRef.current);
-      }
-    };
-    parseNext();
-  };
-
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden text-[#111b21] bg-[#f0f2f5] font-['Roboto']">
+    <div className="flex flex-col h-screen w-screen overflow-hidden text-[#111b21] bg-[#f0f2f5]">
       {lightboxImage && (
         <div className="fixed inset-0 z-[110] bg-black/95 flex items-center justify-center p-4 cursor-zoom-out" onClick={() => setLightboxImage(null)}>
           <img src={lightboxImage} alt="Preview" className="max-w-full max-h-full object-contain shadow-2xl animate-in" />
@@ -251,7 +260,7 @@ const App: React.FC = () => {
             <>
               <div className="flex items-center min-w-0">
                 <div className="w-10 h-10 rounded-full bg-[#dfe5e7] flex items-center justify-center shrink-0 mr-3 border border-white shadow-sm overflow-hidden transform transition-transform hover:scale-110">
-                   <img src={`https://ui-avatars.com/api/?name=${chatTitle}&background=dfe5e7&color=667781&bold=true`} alt="Avatar" className="w-full h-full object-cover" />
+                   <span aria-hidden="true" className="text-sm font-bold text-[#4b635d]">{localInitials(chatTitle)}</span>
                 </div>
                 <div className="truncate">
                   <h1 className="font-semibold text-[16px] leading-tight text-[#111b21] truncate pr-4">{chatTitle}</h1>
@@ -262,6 +271,12 @@ const App: React.FC = () => {
                 </div>
               </div>
               <div className="flex items-center gap-1 text-[#667781]">
+                 {state.messages.length > 0 && (
+                   <label className="cursor-pointer rounded-full px-2 py-2 text-xs font-semibold hover:bg-black/5">
+                     Open archive
+                     <input type="file" accept=".txt,.zip" onChange={handleFileUpload} className="sr-only" />
+                   </label>
+                 )}
                 {state.messages.length > 0 && (
                   <>
                     <div className="relative">
@@ -277,6 +292,21 @@ const App: React.FC = () => {
                         <div className="absolute right-0 top-12 w-64 glass-panel shadow-2xl rounded-2xl p-5 z-50 border border-[#d1d7db]/40 animate-in">
                           <h3 className="text-[13px] font-bold text-[#111b21] mb-4 uppercase tracking-wider opacity-60">Filter Archive</h3>
                           <div className="space-y-4">
+                             <label className="block text-[10px] font-bold tracking-wider text-[#667781]">
+                               EXPORT DATE FORMAT
+                               <select value={dateOrderOverride} onChange={e => {
+                                 setDateOrderOverride(e.target.value as DateOrder | '');
+                                 setDisplayLimit(BATCH_SIZE);
+                               }} className="mt-1 w-full rounded-xl border border-[#d1d7db] bg-white px-3 py-2 text-sm">
+                                 <option value="">{inferredDateOrder ? 'Detected: ' + inferredDateOrder : 'Default: day / month / year'}</option>
+                                 <option value="DMY">Day / month / year</option>
+                                 <option value="MDY">Month / day / year</option>
+                                 <option value="YMD">Year / month / day</option>
+                               </select>
+                             </label>
+                             {!inferredDateOrder && !dateOrderOverride && (
+                               <p className="text-xs text-[#667781]">This export’s date order is ambiguous. Choose the format if dates look wrong.</p>
+                             )}
                             <div>
                               <label className="block text-[10px] font-bold text-[#667781] mb-1">START DATE</label>
                               <input 
@@ -367,16 +397,16 @@ const App: React.FC = () => {
           ) : (
             <div className="py-6 space-y-1">
               {groupedMessages.length > 0 ? (
-                groupedMessages.map((group) => (
-                  <div key={group.date}>
+                groupedMessages.map((group, groupIndex) => (
+                  <div key={group.key + '-' + groupIndex}>
                     <div className="sticky top-6 flex justify-center z-20 my-8">
                       <span className="glass-panel text-[#54656f] text-[11px] px-4 py-2 rounded-xl shadow-sm uppercase font-bold tracking-wider border border-white/50">
-                        {group.date}
+                        {group.label}
                       </span>
                     </div>
-                    {group.msgs.map((msg, idx) => (
-                      <div key={`${group.date}-${idx}`} className="animate-msg">
-                        <MessageBubble message={msg} onImageClick={setLightboxImage} />
+                    {group.messages.map(({ msg, date }, idx) => (
+                      <div key={idx} className="animate-msg">
+                        <MessageBubble message={msg} parsedTimestamp={date} onImageClick={setLightboxImage} />
                       </div>
                     ))}
                   </div>
@@ -412,7 +442,7 @@ const App: React.FC = () => {
           <div className="flex items-center gap-2">
             <span>© 2025 PrivaGlass Contributors</span>
             <span className="opacity-40">•</span>
-            <a href="https://github.com" target="_blank" rel="noreferrer" className="hover:text-[#00a884] transition-colors">GitHub</a>
+            <a href="https://github.com/Dushyanth777/PrivaGlass" target="_blank" rel="noreferrer" className="hover:text-[#00a884] transition-colors">GitHub</a>
           </div>
         </footer>
       </div>
@@ -434,31 +464,15 @@ const App: React.FC = () => {
             </header>
             
             <div className="flex-grow overflow-y-auto bg-white/80">
-              <div className="grid grid-cols-3 gap-0.5 p-0.5">
+              <div className="grid grid-cols-1 gap-2 p-2 sm:grid-cols-2">
                 {galleryMedia.length > 0 ? (
-                  galleryMedia.map((m, i) => (
-                    <div 
-                      key={i} 
-                      className="aspect-square bg-[#f0f2f5] cursor-pointer hover:opacity-80 transition-all overflow-hidden relative group"
-                      onClick={() => setLightboxImage(m.mediaUrl!)}
-                    >
-                      <img 
-                        src={m.mediaUrl} 
-                        className="w-full h-full object-cover transform transition-transform duration-700 group-hover:scale-110" 
-                        alt="Media"
-                        loading="lazy"
-                      />
-                      {m.isViewOnce && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/10">
-                           <div className="bg-white/90 p-1.5 rounded-full shadow-lg">
-                              <svg viewBox="0 0 24 24" width="16" height="16" className="text-[#00a884]"><path fill="currentColor" d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"></path></svg>
-                           </div>
-                        </div>
-                      )}
-                    </div>
-                  ))
+                  galleryMedia.map((m, i) => m.mediaUrl && m.attachmentName && (
+                     <div key={i} className="overflow-hidden rounded bg-[#f0f2f5]">
+                       <Attachment name={m.attachmentName} url={m.mediaUrl} onImageClick={setLightboxImage} />
+                     </div>
+                   ))
                 ) : (
-                  <div className="col-span-3 py-32 text-center text-[#667781] text-[13px] font-medium opacity-60">
+                  <div className="col-span-full py-32 text-center text-[#667781] text-[13px] font-medium opacity-60">
                     No media found.
                   </div>
                 )}
